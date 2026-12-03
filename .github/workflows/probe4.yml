@@ -1,0 +1,22 @@
+name: probe4
+on:
+  workflow_dispatch:
+    inputs:
+      proj: {required: true}
+      pool: {required: true}
+      prov: {required: true}
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  p4:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: run
+        env:
+          PROJ: ${{ inputs.proj }}
+          POOL: ${{ inputs.pool }}
+          PROV: ${{ inputs.prov }}
+        run: python3 probe4.py "$PROJ" "$POOL" "$PROV"
