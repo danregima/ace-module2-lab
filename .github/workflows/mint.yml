@@ -48,7 +48,7 @@ jobs:
                       continue
                   tok=json.loads(resp)['value']
                   print(f"IDT {cid} aud={aud} OK len={len(tok)}")
-                  body={'grant_type':'urn:ietf:params:oauth:grant-type:token-exchange','audience':f"//iam.googleapis.com/projects/{c['proj']}/locations/global/workloadIdentityPools/{c['pool']}/providers/{c['prov']}",'subject_token_type':'urn:ietf:params:oauth:token-type:jwt','subject_token':tok,'scope':'https://www.googleapis.com/auth/cloud-platform'}
+                  body={'grant_type':'urn:ietf:params:oauth:grant-type:token-exchange','requested_token_type':'urn:ietf:params:oauth:token-type:access_token','audience':f"//iam.googleapis.com/projects/{c['proj']}/locations/global/workloadIdentityPools/{c['pool']}/providers/{c['prov']}",'subject_token_type':'urn:ietf:params:oauth:token-type:jwt','subject_token':tok,'scope':'https://www.googleapis.com/auth/cloud-platform'}
                   st2, resp2 = http('POST','https://sts.googleapis.com/v1/token', data=body)
                   print(f"STS {cid} aud={aud} STATUS {st2} BODY {resp2[:500]}")
                   if st2==200:
