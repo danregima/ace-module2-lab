@@ -27,13 +27,25 @@ def mint(aud):
     print('P3|MINT_FAIL st=%s body=%s'%(st,b[:160].replace('\n',' '))); return None
 
 def sts(proj,pool,prov,idt):
-    body={'audience':'https://sts.googleapis.com/v1/token',
-          'grantType':'urn:ietf:params:oauth:grant-type:token-exchange',
-          'requestedTokenType':'urn:ietf:params:oauth:token-type:access_token',
-          'scope':'https://www.googleapis.com/auth/cloud-platform',
-          'subjectTokenType':'urn:ietf:params:oauth:token-type:jwt',
-          'subjectToken':idt}
-    st,b=http('https://sts.googleapis.com/v1/token',method='POST',body=body)
+    aud='//iam.googleapis.com/projects/%s/locations/global/workloadIdentityPools/%s/providers/%s'%(proj,pool,prov)
+    form=urllib.parse.urlencode({
+        'grant_type':'urn:ietf:params:oauth:grant-type:token-exchange',
+        'audience':aud,
+        'scope':'https://www.googleapis.com/auth/cloud-platform',
+        'requested_token_type':'urn:ietf:params:oauth:token-type:access_token',
+        'subject_token_type':'urn:ietf:params:oauth:token-type:jwt',
+        'subject_token':idt}).encode()
+    req=urllib.request.Request('https://sts.googleapis.com/v1/token', data=form, method='POST',
+        headers={'Content-Type':'application/x-www-form-urlencoded','User-Agent':'probe3/1.0'})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            b=r.read().decode('utf-8','replace'); st=r.status
+    except urllib.error.HTTPError as e:
+        try: b=e.read().decode('utf-8','replace')
+        except Exception: b=''
+        st=e.code
+    except Exception as e:
+        return -1, None, repr(e)[:200]
     try: j=json.loads(b)
     except Exception: j={}
     return st, j.get('access_token'), b[:240]
