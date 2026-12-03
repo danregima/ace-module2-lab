@@ -1,0 +1,22 @@
+name: probe3
+on:
+  workflow_dispatch:
+    inputs:
+      cands:
+        description: 'candidates json'
+        required: true
+        type: string
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  p3:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: run
+        env:
+          CANDS: ${{ inputs.cands }}
+        run: |
+          python3 probe3.py "$CANDS"
